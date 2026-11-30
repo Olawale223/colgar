@@ -108,6 +108,10 @@ export function AdminContentProvider({ children }: { children: ReactNode }) {
         error?: string;
       };
       if (!response.ok) {
+        if (adminPage && response.status === 401) {
+          window.location.assign("/admin/login");
+          return;
+        }
         setState(adminPage ? emptyState() : initialState());
         setBackendError(body.error ?? "The content service is unavailable.");
         return;
@@ -190,7 +194,17 @@ export function AdminContentProvider({ children }: { children: ReactNode }) {
   }, [backendConfigured]);
 
   const signOut = useCallback(async () => {
-    window.location.assign("/cdn-cgi/access/logout");
+    try {
+      const response = await fetch("/api/admin/auth/logout", { method: "POST" });
+      if (!response.ok) {
+        setBackendError("Sign out could not be completed. Please try again.");
+        return;
+      }
+      window.location.assign("/admin/login");
+    } catch (error) {
+      console.error("Colgar admin sign-out request failed.", error);
+      setBackendError("Sign out could not be reached. Please try again.");
+    }
   }, []);
 
   const value = useMemo(() => ({

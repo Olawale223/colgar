@@ -38,8 +38,11 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  if (role === "admin" && isAdminApi && !request.headers.has("cf-access-jwt-assertion")) {
-    return authResponse(401, "Sign in through the staff Cloudflare Access application.");
+  if ((role === "admin" || role === "combined")
+    && isAdminPage(path)
+    && path !== "/admin/login"
+    && !request.cookies.has("colgar_admin_session")) {
+    return NextResponse.redirect(new URL("/admin/login", request.url));
   }
   return NextResponse.next();
 }

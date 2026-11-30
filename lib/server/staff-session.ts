@@ -1,49 +1,43 @@
-import { createRemoteJWKSet, jwtVerify } from "jose";
-import { headers } from "next/headers";
+import { jwtVerify } from "jose";
+import { cookies } from "next/headers";
 import { getRuntimeEnv, mongoCommand } from "@/lib/server/mongo-store";
 
 export type StaffRole = "admin" | "content_editor" | "finance_manager";
 export type StaffUser = { id: string; email: string; role: StaffRole };
 type StaffRecord = { email: string; role: StaffRole; enabled: boolean };
-type AccessEnv = {
-  CLOUDFLARE_ACCESS_TEAM_DOMAIN?: string;
-  CLOUDFLARE_ACCESS_AUD?: string;
+type AdminAuthEnv = {
+  ADMIN_SESSION_SECRET?: string;
 };
 
-let cachedJwks: { issuer: string; keys: ReturnType<typeof createRemoteJWKSet> } | undefined;
+export const STAFF_SESSION_COOKIE = "colgar_admin_session";
+const SESSION_ISSUER = "colgar-admin";
+const SESSION_AUDIENCE = "colgar-admin";
 
 export async function getStaffSession(allowedRoles: StaffRole[] = ["admin", "content_editor", "finance_manager"]) {
-  const requestHeaders = await headers();
-  const token = requestHeaders.get("cf-access-jwt-assertion");
-  if (!token) return { user: null, error: "Sign in through the Colgar staff Cloudflare Access application.", status: 401 };
+  const token = (await cookies()).get(STAFF_SESSION_COOKIE)?.value;
+  if (!token) return { user: null, error: "Sign in with your staff email and password.", status: 401 };
 
-  let issuer: string;
-  let audience: string;
-  let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
+  let email: string;
   try {
-    const env = await getRuntimeEnv() as AccessEnv;
-    issuer = env.CLOUDFLARE_ACCESS_TEAM_DOMAIN?.replace(/\/+$/, "") ?? "";
-    audience = env.CLOUDFLARE_ACCESS_AUD ?? "";
-    if (!issuer || !audience) {
-      return { user: null, error: "Cloudflare Access is not configured for staff access.", status: 503 };
+    const env = await getRuntimeEnv() as AdminAuthEnv;
+    const secret = env.ADMIN_SESSION_SECRET;
+    if (!secret || secret.length < 32) {
+      return { user: null, error: "Admin sign-in is not configured.", status: 503 };
     }
-
-    if (!cachedJwks || cachedJwks.issuer !== issuer) {
-      cachedJwks = {
-        issuer,
-        keys: createRemoteJWKSet(new URL("/cdn-cgi/access/certs", issuer))
-      };
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
+      algorithms: ["HS256"],
+      issuer: SESSION_ISSUER,
+      audience: SESSION_AUDIENCE
+    });
+    if (typeof payload.sub !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.sub)) {
+      return { user: null, error: "Your staff session is invalid. Sign in again.", status: 401 };
     }
-    ({ payload } = await jwtVerify(token, cachedJwks.keys, { issuer, audience }));
+    email = payload.sub.toLowerCase();
   } catch (error) {
-    console.error("Could not verify the Colgar Cloudflare Access identity.", error);
-    return { user: null, error: "Staff identity could not be verified.", status: 401 };
-  }
-  if (typeof payload.email !== "string" || typeof payload.sub !== "string") {
-    return { user: null, error: "The Cloudflare Access identity is incomplete.", status: 401 };
+    console.error("Could not verify the Colgar staff session.", error);
+    return { user: null, error: "Your staff session could not be verified. Sign in again.", status: 401 };
   }
 
-  const email = payload.email.trim().toLowerCase();
   let staff: StaffRecord | null;
   try {
     staff = await mongoCommand<StaffRecord | null>({
@@ -62,5 +56,5 @@ export async function getStaffSession(allowedRoles: StaffRole[] = ["admin", "con
   if (!allowedRoles.includes(staff.role)) {
     return { user: null, error: "This account is not authorized for this operation.", status: 403 };
   }
-  return { user: { id: payload.sub, email, role: staff.role }, error: "", status: 200 };
+  return { user: { id: email, email, role: staff.role }, error: "", status: 200 };
 }

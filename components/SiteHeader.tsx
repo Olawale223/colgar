@@ -36,7 +36,9 @@ export function SiteHeader() {
       <header className={styles.siteHeader}>
         <div className={`container ${styles.navWrap}`}>
           <AppLink className={styles.brand} href="/#home" aria-label="Colgar Foundation home">
-            <span className={styles.brandMark}>C</span>
+            <span className={styles.brandMark}>
+              
+            </span>
             <span className={styles.brandName}>
               colgar<span>foundation</span>
             </span>

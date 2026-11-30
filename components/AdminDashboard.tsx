@@ -127,7 +127,7 @@ export function AdminDashboard() {
               {activeSection === "newsletter" && role === "admin" && <NewsletterManager />}
               {activeSection === "finance" && role && ["admin", "finance_manager"].includes(role) && (
                 financeMfaRequired
-                  ? <section className={styles.panel}><PanelHeading eyebrow="Additional verification required" title="Finance ledger locked" /><p>Cloudflare Access MFA is required to view finance records.</p></section>
+                  ? <section className={styles.panel}><PanelHeading eyebrow="Additional verification required" title="Finance ledger locked" /><p>Authenticator verification is required to view finance records.</p></section>
                   : <FinanceManager />
               )}
               {activeSection === "audit" && role && ["admin", "finance_manager"].includes(role) && <AuditManager />}

@@ -15,24 +15,29 @@ The public website and Admin Studio share this Next.js codebase but deploy as se
    ```
 
    The seed uses `$setOnInsert`, so edits and records already in MongoDB are preserved.
-5. Add staff records explicitly. Only provision identities already allowed by Cloudflare Access:
+5. Add staff accounts explicitly. Provisioning sets or resets the staff password and generates a new authenticator secret:
 
    ```powershell
-   npm run staff:provision -- staff@example.org admin
-   npm run staff:provision -- editor@example.org content_editor
-   npm run staff:provision -- finance@example.org finance_manager
+   $securePassword = Read-Host "New staff password" -AsSecureString
+   $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+   try {
+     $env:STAFF_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+     npm run staff:provision -- staff@example.org admin
+   } finally {
+     Remove-Item Env:\STAFF_PASSWORD -ErrorAction SilentlyContinue
+     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+   }
    ```
 
-   Supported roles are `admin`, `content_editor`, and `finance_manager`. Set `enabled` to `false` in the staff record to revoke application access.
+   The password is hidden while entered and must be 12–128 characters. Provisioning stores a PBKDF2 password hash and an encrypted authenticator secret, then prints a one-time `otpauth://` enrollment URI. Add that URI to an authenticator app and treat it as a secret. Re-running provisioning resets both credentials. Supported roles are `admin`, `content_editor`, and `finance_manager`; set `enabled` to `false` in MongoDB to revoke application access.
 
-## 2. Configure Google sign-in through Cloudflare Access
+## 2. Configure password and authenticator sign-in
 
-1. In Google Cloud Console, create an OAuth client with application type **Web application**. Set the authorized JavaScript origin to `https://<team-name>.cloudflareaccess.com` and the authorized redirect URI to `https://<team-name>.cloudflareaccess.com/cdn-cgi/access/callback`.
-2. In Cloudflare Zero Trust, go to **Integrations > Identity providers**, add **Google**, and enter the OAuth client ID and client secret. Keep the client secret in Cloudflare's identity-provider settings; never put it in this repository.
-3. Create a Cloudflare Access self-hosted application for the private Admin Studio hostname (for example `admin.colgar.org`) and enable Google as its login method.
-4. Add an allow policy limited to approved staff identities and require MFA in the Access policy. Apply the MFA requirement to the entire Admin Studio application; finance authorization is role-checked again by the server.
-5. Copy the Access team domain, including the `https://` scheme, and the application audience tag into `CLOUDFLARE_ACCESS_TEAM_DOMAIN` and `CLOUDFLARE_ACCESS_AUD` in `wrangler.jsonc` and `.env.local`. The API verifies the signed Access JWT issuer and audience and then looks up the enabled staff role in MongoDB. The Google account's email must match the staff record.
-6. Keep MongoDB, Paystack, Resend, rate-limit, and Google OAuth client secrets out of `vars`, source code, and client-visible `NEXT_PUBLIC_` variables. Store Worker secrets with Wrangler; store the Google OAuth client secret in Cloudflare Zero Trust's identity-provider settings.
+1. Generate three different random secrets of at least 32 characters for `RATE_LIMIT_SECRET`, `ADMIN_SESSION_SECRET`, and `ADMIN_MFA_ENCRYPTION_KEY`. Put them in `.env.local` for local development and `.dev.vars` for OpenNext preview. Keep the session and MFA-encryption secrets stable: changing the session secret invalidates active sessions; changing the MFA key requires provisioning staff accounts again.
+2. Set `ADMIN_SESSION_SECRET` and `ADMIN_MFA_ENCRYPTION_KEY` as secrets on the Admin Worker. Do not put either in `vars`, source code, or a client-visible `NEXT_PUBLIC_` variable.
+3. Staff sign-in requires an enabled MongoDB staff record, a password, and a current six-digit TOTP authenticator code. Session cookies are signed, HTTP-only, secure on HTTPS, same-site strict, and expire after eight hours. Each admin API checks the live staff role in MongoDB.
+4. After the new Admin Worker is deployed and staff credentials are provisioned, disable Cloudflare Access protection on the Admin Studio hostname/Worker. Otherwise Access will intercept the request and its existing login will still appear before the new sign-in page. Do not disable the existing protection until the replacement is deployed and configured.
+5. Keep MongoDB, Paystack, Resend, rate-limit, session, and MFA-encryption secrets out of source code and client-visible variables. Store Worker secrets with Wrangler.
 
 ## 3. Deploy the two Workers
 
@@ -50,8 +55,6 @@ npm run cf:deploy:admin
 Configure these Cloudflare variables on both Workers:
 
 - `MONGODB_DB=colgar`
-- `CLOUDFLARE_ACCESS_TEAM_DOMAIN`
-- `CLOUDFLARE_ACCESS_AUD`
 - `NEXT_PUBLIC_SITE_URL=https://www.colgar.org`
 
 Configure secrets using Wrangler (repeat the commands with `--env admin` for the Admin Worker):
@@ -62,6 +65,8 @@ npx wrangler secret put RATE_LIMIT_SECRET
 npx wrangler secret put PAYSTACK_SECRET_KEY
 npx wrangler secret put RESEND_API_KEY
 npx wrangler secret put NEWSLETTER_FROM
+npx wrangler secret put ADMIN_SESSION_SECRET --env admin
+npx wrangler secret put ADMIN_MFA_ENCRYPTION_KEY --env admin
 ```
 
 `PAYSTACK_SECRET_KEY` is only needed on the public Worker. `RESEND_API_KEY` and `NEWSLETTER_FROM` are needed on both Workers. Use separate random rate-limit secrets for public and admin deployments. For local OpenNext Worker preview, copy `.dev.vars.example` to `.dev.vars` and fill in local/test values.
@@ -88,8 +93,8 @@ The adapter's Worker build/deploy commands are used instead of `next start` for 
 
 ## Security and operations
 
-- Staff authentication uses Cloudflare Access JWTs. Application authorization uses enabled MongoDB staff records and role checks in every admin API. Passwords and staff sessions are not stored by the application.
-- Require MFA in the Cloudflare Access policy covering the complete Admin Studio host. Protect the admin hostname and keep the Worker API role separation enabled.
+- Staff passwords use PBKDF2-HMAC-SHA-256 with 600,000 iterations. Authenticator secrets are encrypted in MongoDB, TOTP codes cannot be reused, and each admin API checks the enabled staff role.
+- Admin sessions use signed, HTTP-only cookies with an eight-hour expiry. Login attempts are rate-limited by client IP and account; raw IP addresses are not persisted.
 - Rate limits are keyed by an HMAC of the client IP and stored in Durable Object SQLite; raw IP addresses are not persisted.
 - Public content reads only published stories and visible products. Checkout prices are re-read from MongoDB on the server; order totals are not trusted from the browser. Payment confirmation verifies Paystack signature and order amount, currency, email, and reference before marking an order paid.
 - Finance endpoints require an enabled `admin` or `finance_manager` staff record. Admin write operations are recorded in the MongoDB audit collection. MongoDB Atlas credentials must be least-privilege and rotated using Cloudflare secrets.
