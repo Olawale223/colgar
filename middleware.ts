@@ -41,6 +41,7 @@ export async function middleware(request: NextRequest) {
   if ((role === "admin" || role === "combined")
     && isAdminPage(path)
     && path !== "/admin/login"
+    && path !== "/admin/register"
     && !request.cookies.has("colgar_admin_session")) {
     return NextResponse.redirect(new URL("/admin/login", request.url));
   }

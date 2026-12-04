@@ -79,7 +79,9 @@ function emptyState(): AdminContentState {
 export function AdminContentProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const adminLogin = pathname === "/admin/login";
-  const adminPage = pathname.startsWith("/admin") && !adminLogin;
+  const adminRegister = pathname === "/admin/register";
+  const adminAuthPage = adminLogin || adminRegister;
+  const adminPage = pathname.startsWith("/admin") && !adminAuthPage;
   const [state, setState] = useState(initialState);
   const [ready, setReady] = useState(false);
   const [role, setRole] = useState<StaffRole | null>(null);
@@ -92,7 +94,7 @@ export function AdminContentProvider({ children }: { children: ReactNode }) {
     setBackendConfigured(false);
     setBackendError("");
     setFinanceMfaRequired(false);
-    if (adminLogin) {
+    if (adminAuthPage) {
       setState(emptyState());
       setRole(null);
       setReady(true);
@@ -134,7 +136,7 @@ export function AdminContentProvider({ children }: { children: ReactNode }) {
     } finally {
       setReady(true);
     }
-  }, [adminLogin, adminPage]);
+  }, [adminAuthPage, adminPage]);
 
   useEffect(() => {
     void reload();

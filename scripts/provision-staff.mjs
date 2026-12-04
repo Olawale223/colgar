@@ -1,29 +1,26 @@
+import { createHash, randomBytes } from "node:crypto";
 import nextEnv from "@next/env";
 import { MongoClient } from "mongodb";
-import { encryptTotpSecret, generateTotpSecret, totpEnrollmentUri } from "../lib/server/staff-totp.ts";
-import { hashStaffPassword, isValidStaffPassword } from "../lib/server/password-hash.ts";
 
 nextEnv.loadEnvConfig(process.cwd());
 const [rawEmail, role] = process.argv.slice(2);
 const email = rawEmail?.trim().toLowerCase();
-const password = process.env.STAFF_PASSWORD;
 const roles = new Set(["admin", "content_editor", "finance_manager"]);
 const uri = process.env.MONGODB_URI;
 if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !role || !roles.has(role)) {
-  throw new Error("Usage: npm run staff:provision -- <email> <admin|content_editor|finance_manager> (set STAFF_PASSWORD securely)");
+  throw new Error("Usage: npm run staff:provision -- <email> <admin|content_editor|finance_manager>");
 }
 if (!uri) throw new Error("Set MONGODB_URI before provisioning staff.");
-if (!password || !isValidStaffPassword(password)) {
-  throw new Error("Set STAFF_PASSWORD to a password between 12 and 128 characters; do not pass it on the command line.");
+const setupBaseUrl = process.env.ADMIN_SETUP_BASE_URL || process.env.NEXT_PUBLIC_SITE_URL;
+if (!setupBaseUrl) throw new Error("Set ADMIN_SETUP_BASE_URL to the Admin Studio origin.");
+const setupUrl = new URL(setupBaseUrl);
+if (!["http:", "https:"].includes(setupUrl.protocol)) {
+  throw new Error("ADMIN_SETUP_BASE_URL must use HTTP or HTTPS.");
 }
-const mfaEncryptionKey = process.env.ADMIN_MFA_ENCRYPTION_KEY;
-if (!mfaEncryptionKey || mfaEncryptionKey.length < 32) {
-  throw new Error("Set ADMIN_MFA_ENCRYPTION_KEY to a secret of at least 32 characters.");
-}
-
-const passwordHash = await hashStaffPassword(password);
-const totpSecret = generateTotpSecret();
-const encryptedTotpSecret = await encryptTotpSecret(totpSecret, mfaEncryptionKey);
+const setupToken = randomBytes(32).toString("base64url");
+const tokenHash = createHash("sha256").update(setupToken).digest("hex");
+const now = new Date();
+const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
 const client = new MongoClient(uri);
 try {
@@ -36,18 +33,26 @@ try {
         email,
         role,
         enabled: true,
-        password_hash: passwordHash,
-        totp_secret_encrypted: encryptedTotpSecret,
-        updated_at: new Date().toISOString()
+        signup_token_hash: tokenHash,
+        signup_expires_at: expiresAt,
+        updated_at: now.toISOString()
       },
-      $unset: { totp_last_counter: "" },
-      $setOnInsert: { created_at: new Date().toISOString() }
+      $unset: {
+        password_hash: "",
+        totp_secret_encrypted: "",
+        totp_last_counter: "",
+        pending_totp_secret_encrypted: ""
+      },
+      $setOnInsert: { created_at: now.toISOString() }
     },
     { upsert: true }
   );
-  console.log(`Provisioned ${email} as ${role}.`);
-  console.log("Add this authenticator enrollment URI to your authenticator app. Treat it as a secret:");
-  console.log(totpEnrollmentUri(email, totpSecret));
+  setupUrl.pathname = "/admin/register";
+  setupUrl.search = new URLSearchParams({ token: setupToken }).toString();
+  setupUrl.hash = "";
+  console.log(`Created a 7-day account setup invitation for ${email} as ${role}.`);
+  console.log("Share this one-time link privately:");
+  console.log(setupUrl.toString());
 } finally {
   await client.close();
 }

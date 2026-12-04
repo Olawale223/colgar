@@ -15,21 +15,15 @@ The public website and Admin Studio share this Next.js codebase but deploy as se
    ```
 
    The seed uses `$setOnInsert`, so edits and records already in MongoDB are preserved.
-5. Add staff accounts explicitly. Provisioning sets or resets the staff password and generates a new authenticator secret:
+5. Create staff accounts by generating an invitation link. Share it privately with the staff member; it expires after 7 days:
 
    ```powershell
-   $securePassword = Read-Host "New staff password" -AsSecureString
-   $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
-   try {
-     $env:STAFF_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
-     npm run staff:provision -- staff@example.org admin
-   } finally {
-     Remove-Item Env:\STAFF_PASSWORD -ErrorAction SilentlyContinue
-     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
-   }
+   $env:ADMIN_SETUP_BASE_URL = "https://admin.example.org"
+   npm run staff:provision -- staff@example.org admin
+   Remove-Item Env:\ADMIN_SETUP_BASE_URL
    ```
 
-   The password is hidden while entered and must be 12–128 characters. Provisioning stores a PBKDF2 password hash and an encrypted authenticator secret, then prints a one-time `otpauth://` enrollment URI. Add that URI to an authenticator app and treat it as a secret. Re-running provisioning resets both credentials. Supported roles are `admin`, `content_editor`, and `finance_manager`; set `enabled` to `false` in MongoDB to revoke application access.
+   The command creates or resets the staff record and prints a one-time setup link. The invited person chooses their password and enrolls an authenticator app on `/admin/register`; passwords and authenticator setup are required before the account can sign in. Re-running provisioning invalidates existing credentials and earlier invitations. Supported roles are `admin`, `content_editor`, and `finance_manager`; set `enabled` to `false` in MongoDB to revoke application access.
 
 ## 2. Configure password and authenticator sign-in
 
@@ -75,7 +69,7 @@ In Paystack, set the webhook URL to `https://www.colgar.org/api/public/payments/
 
 ## 4. Local development and verification
 
-For regular Next.js development, set `MONGODB_URI` in `.env.local`, then run:
+For regular Next.js development, copy `.dev.vars.example` to `.dev.vars`. `npm run dev` loads `.dev.vars` when present (Node.js 22.9 or newer), and Next.js also loads `.env.local`. Values already set by `.dev.vars` take precedence. Configure `MONGODB_URI`, `RATE_LIMIT_SECRET`, `ADMIN_SESSION_SECRET`, and `ADMIN_MFA_ENCRYPTION_KEY`, then run:
 
 ```powershell
 npm run dev

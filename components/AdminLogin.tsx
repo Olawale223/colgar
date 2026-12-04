@@ -56,6 +56,7 @@ export function AdminLogin() {
           </button>
         </form>
         <p className={styles.notice} role="note">Access to this workspace requires an active staff account, a password, and a current authenticator code.</p>
+        <p>New to Admin Studio? <AppLink className={styles.inlineLink} href="/admin/register">Create your account with an invitation</AppLink>.</p>
         <AppLink className={styles.returnLink} href="/">← Return to Colgar</AppLink>
       </section>
     </main>
