@@ -1,12 +1,14 @@
-`import { SignJWT } from "jose";
+import { createHmac } from "node:crypto";
+import { SignJWT } from "jose";
 import { NextResponse, type NextRequest } from "next/server";
-import { consumeRequestLimit, isRecord, readJson } from "@/lib/server/http";
+import { consumeRequestLimit, isRecord, readJson, RequestInputError } from "@/lib/server/http";
 import { getRuntimeEnv, mongoCommand } from "@/lib/server/mongo-store";
 import { isValidStaffPassword, verifyStaffPassword } from "@/lib/server/password-hash";
 import { decryptTotpSecret, verifyTotpCode } from "@/lib/server/staff-totp";
 import { STAFF_SESSION_COOKIE } from "@/lib/server/staff-session";
 
 type LoginEnv = {
+  RATE_LIMIT_SECRET?: string;
   ADMIN_SESSION_SECRET?: string;
   ADMIN_MFA_ENCRYPTION_KEY?: string;
 };
@@ -23,7 +25,7 @@ type StaffCredentialRecord = {
 const SESSION_ISSUER = "colgar-admin";
 const SESSION_AUDIENCE = "colgar-admin";
 const SESSION_SECONDS = 8 * 60 * 60;
-const DUMMY_HASH = `pbkdf2-sha256$600000$${"00".repeat(16)}$${"00".repeat(32)}`;
+const DUMMY_HASH = "pbkdf2-sha256$600000$" + "00".repeat(16) + "$" + "00".repeat(32);
 const noStore = { "Cache-Control": "no-store" };
 
 function response(message: string, status: number) {
@@ -49,11 +51,16 @@ export async function POST(request: NextRequest) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || password.length > 128 || !/^\d{6}$/.test(code)) {
       return response("Enter your staff email, password, and 6-digit authenticator code.", 400);
     }
-    if (!await consumeRequestLimit(request, `admin-login:${email}`, 5, 900)) {
+    const env = await getRuntimeEnv() as LoginEnv;
+    const rateLimitSecret = env.RATE_LIMIT_SECRET;
+    if (!rateLimitSecret || rateLimitSecret.length < 32) {
+      return response("Admin sign-in is not configured.", 503);
+    }
+    const accountKey = createHmac("sha256", rateLimitSecret).update(email).digest("hex");
+    if (!await consumeRequestLimit(request, "admin-login:" + accountKey, 5, 900)) {
       return response("Too many sign-in attempts. Try again later.", 429);
     }
 
-    const env = await getRuntimeEnv() as LoginEnv;
     const sessionSecret = env.ADMIN_SESSION_SECRET;
     const encryptionSecret = env.ADMIN_MFA_ENCRYPTION_KEY;
     if (!sessionSecret || sessionSecret.length < 32 || !encryptionSecret || encryptionSecret.length < 32) {
@@ -68,6 +75,10 @@ export async function POST(request: NextRequest) {
       projection: { email: 1, role: 1, enabled: 1, password_hash: 1, totp_secret_encrypted: 1, totp_last_counter: 1 }
     });
     if (!staff?.password_hash || !staff.totp_secret_encrypted) {
+      await verifyStaffPassword(password, DUMMY_HASH);
+      return response("Email, password, or authenticator code is incorrect.", 401);
+    }
+    if (!["admin", "content_editor", "finance_manager"].includes(staff.role)) {
       await verifyStaffPassword(password, DUMMY_HASH);
       return response("Email, password, or authenticator code is incorrect.", 401);
     }
@@ -105,7 +116,7 @@ export async function POST(request: NextRequest) {
       .setAudience(SESSION_AUDIENCE)
       .setSubject(email)
       .setIssuedAt()
-      .setExpirationTime(`${SESSION_SECONDS}s`)
+      .setExpirationTime(SESSION_SECONDS.toString() + "s")
       .sign(new TextEncoder().encode(sessionSecret));
     const result = NextResponse.json({ ok: true }, { headers: noStore });
     result.cookies.set(STAFF_SESSION_COOKIE, token, {
@@ -117,6 +128,7 @@ export async function POST(request: NextRequest) {
     });
     return result;
   } catch (error) {
+    if (error instanceof RequestInputError) return response(error.message, error.status);
     console.error("Colgar staff sign-in could not be completed.", error);
     return response("Sign-in is temporarily unavailable. Please try again.", 503);
   }
